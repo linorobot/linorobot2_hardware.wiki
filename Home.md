@@ -94,7 +94,7 @@ Follow this [guide](https://github.com/hippo5329/micro_ros_arduino_examples_plat
 
 Clone the firmware source into your working directory.
 
-    git clone https://github.com/hippo5329/linorobot2_hardware.git
+    git clone https://github.com/linorobot/linorobot2_hardware.git
 
 Try build to verify the installation.
 
@@ -685,8 +685,8 @@ Output from spinning counterclockwise and clockwise at full power,
 Install linorobot2 on the robot computer. Enter 'y' to the questions. This will create ~/linorobot2_ws workspace and install the lidar driver. Replace 2wd and ld19 with the robot_type and laser_sensor you will use. Check [linorobot2](https://github.com/linorobot/linorobot2) for complete list of lidar and depth sensors.
 
     cd /tmp
-    wget https://github.com/hippo5329/linorobot2/raw/rolling/install_linorobot2.bash
-    bash install_linorobot2.bash 2wd ld19
+    wget https://github.com/linorobot/linorobot2/raw/jazzy/install.bash
+    bash install.bash 2wd ld19
     source ~/.bashrc
 
 robot_type:
@@ -1125,7 +1125,7 @@ You can check the joy and cmdvel topic output.
 
 ## Enable Magnetometer
 
-If you enable magnetometer device, you will need to enable Magdwick filter by adding "madgwick:=true" in robot bringup. The topic from imu will be named as imu/data_raw. The Madgwick filter will fuse imu/data_raw and imu/mag to imu/data. The hippo5329/linorobot2 has been updated with Madgwick filter support in the imu_tools package. You may visualize the IMU and manetometer by [enable the IMU and magetometer plug-ins](https://automaticaddison.com/how-to-publish-imu-data-using-ros-and-the-bno055-imu-sensor/) in RVIZ2.
+If you enable magnetometer device, you will need to enable Magdwick filter by adding "madgwick:=true" in robot bringup. The topic from imu will be named as imu/data_raw. The Madgwick filter will fuse imu/data_raw and imu/mag to imu/data. The linorobot2 has been updated with Madgwick filter support in the imu_tools package. You may visualize the IMU and magnetometer by [enable the IMU and magetometer plug-ins](https://automaticaddison.com/how-to-publish-imu-data-using-ros-and-the-bno055-imu-sensor/) in RVIZ2.
 
 The EKF (ekf.yaml) takes vx vy yaw of /odom/unfiltered and yaw of /imu/data to compute the /odom. The ekf filter configuration will need update to enable magnetometer, as only 'vyaw' is enabled in the default configuration. Both IMU and magnetometer must be calibrated, otherwise the robot's pose will rotate.
 
@@ -1408,44 +1408,7 @@ To get firmware updates from the repository.
     git commit -m "my changes"
     # rebase the updates
     git fetch
-    git rebase origin/master
-
-## Add this fork to existing linorobot/linorobot2_hardware
-
-If you cloned linorobot/linorobot2_hardware before, you can add this fork as remote and check out.
-
-    cd linorobot2_hardware/firmware
-    # commit your previous changes
-    git add .
-    git commit -m "my lino"
-    # add this fork as remote
-    git remote add hippo https://github.com/hippo5329/linorobot2_hardware.git
-    git fetch hippo
-    git checkout -b hippo hippo/master
-
-To get firmware updates.
-
-    # save your changes
-    git add .
-    git commit -m "my changes"
-    # rebase the updates
-    git fetch hippo
-    git rebase hippo/master
-
-## Install linorobot2 on Ubuntu 20.04 and Foxy
-
-Use the same procedures as jazzy and replace jazzy with foxy. However, rosdep seems failed to work. The packages dependency need to be handled manually before linorobot2 installation.
-
-    sudo apt install -y ros-foxy-imu-tools ros-foxy-robot-localization ros-foxy-joy-linux \
-        ros-foxy-xacro ros-foxy-depth-image-proc ros-foxy-joint-state-publisher \
-        ros-foxy-image-proc ros-foxy-laser-filters ros-foxy-navigation2 \
-        ros-foxy-nav2-bringup ros-foxy-turtlebot3-gazebo
-
-Build the firmware with jazzy setting. It will work with micro-ROS agent on Foxy. Uncomment the line of your board env in platformio.ini.
-
-    board_microros_distro = jazzy
-
-BTW, you can not execute commands with cut-and-paste in ubuntu 20.04 terminal. You will need to save the commands as a script and run the script. Otherwise, some commands will not be executed.
+    git rebase origin/jazzy
 
 ## Custom configuration file - Recommended
 
@@ -1479,7 +1442,7 @@ config/custom/myrobot_config.h  // replace esp32 with myrobot.
     ...
     #endif
 
-config/config.h  // add myrbot
+config/config.h  // add myrobot
 
     // add maintainer configurations above this line
     // this barrier helps to reduce user merge conflict
@@ -1928,7 +1891,7 @@ Assume the robot moves in plane, no up/down hill, then you need to decide the ma
 
 Docker can be used to run linorobot2. And view the webtop VNC with a browser to docker host port 3000. You might need to customize the docker/.env file.
 
-    git clone https://github.com/hippo5329/linorobot2.git
+    git clone https://github.com/linorobot/linorobot2.git
     cd linorobot2/docker
     sudo docker compose build
     sudo docker compose up -d webtop bringup navigate rviz-nav debug
