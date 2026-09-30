@@ -67,6 +67,8 @@ Keep the first robot simple, compact (<30cm) and light (<3kg). It needs no high-
 - Battery: 12.6V 3S Li-ion.
 - Motors: 12V 150-200RPM brushed gear motor with hall encoder.
 
+See [Robot Configurations](#robot-configurations)
+
 ### Motor driver configuration
 
 Options:
@@ -117,7 +119,7 @@ A resistor-divider battery monitor on the ADC helps diagnose motor and battery f
   MPU9250, MPU6500 and MPU9150 modules look identical. Check the chip marking, some have no magnetometer.
 - If the IMU is not detected, the firmware stops and flashes the LED 3 times.
 
-#### I2C pull-ups (important)
+*I2C pull-ups (important)*
 
 esp32, pico and teensy need external 2K pull-ups on SDA and SCL to the board's 3.3V, because I2C can be assigned to other pins and the modules have no built-in pull-up.
 
@@ -152,7 +154,7 @@ Robot orientation:
 
 Example stop distance at ~0.46 m/s: 0.014 m with `USE_SHORT_BRAKE`, 0.135 m without. Without short brake the robot may collide, which can be dangerous. Short brake (slow decay) also gives better speed control. See [current decay mode](https://learn.adafruit.com/improve-brushed-dc-motor-performance/current-decay-mode).
 
-#### Full-load test (test_acc)
+*Full-load test (test_acc)*
 
 Finds maximum velocity and acceleration on the ground under full load. **Leave enough space.** The robot goes forward, back, then spins both ways, twice each, at full, 1/2 and 1/4 power for one second each. Use the results to set the NAV2 `velocity_smoother` limits. A large battery voltage drop suggests a battery or wiring problem.
 
@@ -245,7 +247,7 @@ Then:
 
 Calibrate both IMU and magnetometer, otherwise the pose rotates. Check `/imu/data_raw` first, then `/imu/mag` (expect within about +/-0.00005 T), then the filtered `/imu/data`.
 
-#### Magnetometer calibration
+*Magnetometer calibration*
 
 Calibrate on the finished robot with connectors, battery and motors in place. The robot rotates slowly for 60 seconds.
 
@@ -276,7 +278,8 @@ Gamepad ([teleop_twist_joy](https://github.com/ros2/teleop_twist_joy)). Check bu
     ros2 topic echo /joy
     ros2 topic echo /cmd_vel
 
-### Expected rates and checks (after bringup)
+### Expected rates and checks 
+(after bringup)
 
 Rates: `/imu/data` ~50, `/odom` ~50, `/joint_states` ~10, `/scan` ~10 (lidar dependent).
 
@@ -372,13 +375,14 @@ Drive forward and back without turning, and compare scan against map (linear err
 
 With a magnetometer, adjust orientation covariance with the `orientation_stddev` bringup parameter.
 
-### Firmware update from upstream
+### Firmware update 
 
     git add . && git commit -m "my changes"
     git fetch
     git rebase origin/jazzy
 
-### Reset and power USB devices (robot computer routes)
+### Reset and power USB devices 
+(robot computer routes)
 
     usbreset            # lists devices
     usbreset Pico       # reset by product name
