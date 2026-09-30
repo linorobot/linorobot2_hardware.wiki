@@ -37,11 +37,11 @@ On the computer running ROS 2 (robot computer or PC), the EKF fuses `/odom/unfil
 | 8 | [Custom configuration file](#custom-configuration-file) |
 | 9 | [Enable the magnetometer](#enable-the-magnetometer) |
 | 10 | [Drive the robot](#drive-the-robot) |
-| 11 | [Expected rates and checks (after bringup)](#expected-rates-and-checks-after-bringup) |
+| 11 | [Expected rates and checks](#expected-rates-and-checks) |
 | 12 | [Test SLAM and navigation with unmodified Nav2](#test-slam-and-navigation-with-unmodified-nav2) |
 | 13 | [Linorobot2 SLAM and navigation](#linorobot2-slam-and-navigation) |
 | 14 | [Tuning](#tuning) |
-| 15 | [Firmware update from upstream](#firmware-update-from-upstream) |
+| 15 | [Firmware update](#firmware-update) |
 | 16 | [Reset and power USB devices (robot computer routes)](#reset-and-power-usb-devices-robot-computer-routes) |
 
 ### Recommended workflow
