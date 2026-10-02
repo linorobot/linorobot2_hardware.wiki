@@ -14,12 +14,12 @@ On the computer running ROS 2 (robot computer or PC), the EKF fuses `/odom/unfil
 
 ### Robot configurations
 
-| Route | Computer | Connection | Microcontroller | Drive |
-|---|---|---|---|---|
-| [Route 1](#route-1) | Remote PC (no SBC on robot) | Wi-Fi | ESP32 | 2WD |
-| [Route 2](#route-2) | Remote PC (no SBC on robot) | Wi-Fi | ESP32 | Mecanum / 4WD |
-| [Route 3](#route-3) | On-robot RPi 4/5 or other SBC | Serial | Pico or ESP32 | 2WD |
-| [Route 4](#route-4) | On-robot RPi 4/5 or other SBC | Serial | Pico or ESP32 | Mecanum / 4WD |
+| Computer | Connection | Microcontroller | Drive |
+|---|---|---|---|
+| Remote PC (no computer on the robot) | Wi-Fi | ESP32 (Waveshare General Driver or dev board) | 2WD; mecanum / 4WD on a dev board |
+| On-robot RPi 4/5 or other SBC | Serial (USB) | Pico, Pico2 or ESP32 | 2WD, mecanum / 4WD |
+
+All of these use one procedure: [Build and test the robot](#build-and-test-the-robot).
 
 <a id="common"></a>
 
@@ -42,7 +42,8 @@ On the computer running ROS 2 (robot computer or PC), the EKF fuses `/odom/unfil
 | 13 | [Linorobot2 SLAM and navigation](#linorobot2-slam-and-navigation) |
 | 14 | [Tuning](#tuning) |
 | 15 | [Firmware update](#firmware-update) |
-| 16 | [Reset and power USB devices (robot computer routes)](#reset-and-power-usb-devices-robot-computer-routes) |
+| 16 | [Micro-ROS serial port (serial builds)](#micro-ros-serial-port) |
+| 17 | [Reset and power USB devices (serial builds)](#reset-and-power-usb-devices) |
 
 ### Recommended workflow
 
@@ -168,7 +169,7 @@ Make one per robot to limit merge conflicts with upstream.
 
 1. Copy an example from `config/custom/` to `config/custom/myrobot_config.h`.
 2. Add an entry to `config/config.h` between the user barriers.
-3. Add an entry at the end of `firmware/platformio.ini`, below the user barrier.
+3. Add an entry at the end of `firmware/platformio.ini`, below the user barrier. Copy the existing env block for your board and connection, rename it `[env:myrobot]`, and change `-D USE_<BOARD>_CONFIG` to `-D USE_MYROBOT_CONFIG`.
 4. Configure the URDF and velocity smoother in the linorobot2 workspace.
 
 Example, copied from `esp32_config.h`:
@@ -381,8 +382,43 @@ With a magnetometer, adjust orientation covariance with the `orientation_stddev`
     git fetch
     git rebase origin/jazzy
 
-### Reset and power USB devices 
-(robot computer routes)
+### Micro-ROS serial port
+(serial builds)
+
+The micro-ROS agent on the robot computer needs a device name for the microcontroller that stays the same across reboots and replugging.
+
+**Pico / Pico2: use `/dev/ttyACM0`.** The Pico's USB is a native CDC device, so it appears as `/dev/ttyACM*`. USB-serial adapters, such as the lidar's, appear as `/dev/ttyUSB*`. With one Pico on the robot it is always `ttyACM0`. This is the default in the `pico` / `pico2` envs and in `bringup.launch.py`, so nothing needs setting. The baud rate doesn't matter over CDC.
+
+**ESP32: use a `/dev/serial/by-path/` name.** The ESP32 board's USB-serial bridge (CP2102 or CH340) appears as `/dev/ttyUSBn`, and so does the LD19's adapter. Which one gets `ttyUSB0` depends on which enumerates first, so they can swap between boots. A by-path name is fixed by the physical USB port the device is plugged into, so it stays the same as long as the cable stays in the same port. (`/dev/serial/by-id/` names come from the adapter's vendor, model and serial number. Many boards and lidars use the same bridge chips, and CH340s have no serial number, so by-id names are not reliably unique.)
+
+Find the paths:
+
+1. Choose a USB port on the robot computer for the ESP32 and one for the lidar, and label them. Always use the same ports.
+2. Plug in only the ESP32, then list the by-path names:
+
+        ls -l /dev/serial/by-path/
+
+    The output is one link per device, in this form. The ESP32 is the only entry:
+
+        platform-<controller>-usb-<port>-port0 -> ../../ttyUSB0
+
+3. Plug the lidar into its port and run `ls -l /dev/serial/by-path/` again. The new entry is the lidar.
+
+Moving a device to a different port, or adding a USB hub, changes its path. If the device is missing or the path changes, repeat these steps.
+
+Use the full path (written here as `/dev/serial/by-path/<esp32>` and `/dev/serial/by-path/<lidar>`) everywhere the ESP32 port appears:
+
+- **PlatformIO:** in `[env:myrobot]` in `firmware/platformio.ini`, set `upload_port` and `monitor_port` to `/dev/serial/by-path/<esp32>`. The `[env:esp32]` block it was copied from sets them to `/dev/ttyUSB0`.
+- **micro-ROS agent:** give the baud rate too. It must match `BAUDRATE` in your configuration (921600 in `esp32_config.h`):
+
+      ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/serial/by-path/<esp32> --baudrate 921600
+
+- **Bringup:** set both ports. `base_serial_port` goes to the micro-ROS agent, which `default_robot.launch.py` starts at 921600. `lidar_serial_port` is used by the `ld06`, `ld19` and `stl27l` drivers in `lasers.launch.py`:
+
+      ros2 launch linorobot2_bringup bringup.launch.py base_serial_port:=/dev/serial/by-path/<esp32> lidar_serial_port:=/dev/serial/by-path/<lidar>
+
+### Reset and power USB devices
+(serial builds)
 
     usbreset            # lists devices
     usbreset Pico       # reset by product name
@@ -394,171 +430,76 @@ Power cycle USB devices with [uhubctl](https://funprojects.blog/2021/04/26/contr
 
 ---
 
-<a id="route-1"></a>
-
-## Route 1: no onboard computer, esp32 wifi, 2WD (Waveshare)
+## Build and test the robot
 
 [Back to top](#top)
 
-ESP32 talks to a PC over wifi (micro-ROS UDP). The LD19 lidar data is forwarded over UDP. Nav2, SLAM and RVIZ2 run on the PC. Shared material is in [Common reference](#common).
+One procedure covers every build. Make three choices, read the hardware notes for your board, then follow the numbered steps. Where a step differs, it has labelled variants: **Wi-Fi** / **Serial** for the connection, **2WD** / **Mecanum/4WD** for the drive, and the board name for board details. Shared material is in [Common reference](#common).
 
-Limits of this route:
+### Choose your build
 
-- Only LD19 / LD06 / STL27L lidars work. Any other lidar needs a computer on the robot.
-- ESP32 wifi transport only. Weak or lossy wifi makes the robot unstable. Lower the control loop rate if so.
+#### Connection
+
+- **Wi-Fi:** no computer on the robot. An ESP32 talks to a PC over wifi (micro-ROS UDP), and LD19 lidar data is forwarded over UDP. Nav2, SLAM and RVIZ2 run on the PC.
+  - ESP32 boards only.
+  - Only LD19 / LD06 / STL27L lidars work. Any other lidar needs a computer on the robot.
+  - Weak or lossy wifi makes the robot unstable. Lower the control loop rate if so.
+  - After the first USB upload, firmware updates can go over the air (ArduinoOTA), and debug output can go to a remote syslog server.
+- **Serial:** a robot computer (rpi4/5 or mini PC) on the robot runs ROS 2, with the microcontroller plugged into it by USB.
+  - rpi 3B and 3B+ (1GB) are too slow and too small to build and run linorobot2.
+  - A Pico is always `/dev/ttyACM0`. An ESP32 needs a by-path name, see [Micro-ROS serial port](#micro-ros-serial-port).
+
+#### Board
+
+| Board | Connection | Drive | Config to copy | Env block to copy (Wi-Fi / Serial) |
+|---|---|---|---|---|
+| [Waveshare General Driver](#waveshare-general-driver-for-robots) | Wi-Fi or Serial | 2WD only | `gendrv_config.h` | `gendrv_wifi` / `gendrv` |
+| [ESP32 dev board](#esp32-dev-board) | Wi-Fi or Serial | any | `esp32_config.h` (s2: `esp32s2_config.h`, s3: `esp32s3_config.h`) | `esp32_wifi` / `esp32` (s2: `esp32s2_wifi` / `esp32s2`, s3: `esp32s3_wifi` / `esp32s3`) |
+| [Pico / Pico2](#pico--pico2) | Serial | any | `pico_config.h` | `pico` (Pico2: `pico2`) |
+
+#### Drive
+
+| Drive | `LINO_BASE` | Robot type | Reference chassis |
+|---|---|---|---|
+| 2WD | `DIFFERENTIAL_DRIVE` | `2wd` | DIY, or TP200 robot tank chassis (two gear motors with encoders) |
+| Mecanum | `MECANUM` | `mecanum` | MC200 Mecanum chassis (four gear motors with encoders and Mecanum wheels) |
+| 4WD (skid steer) | `SKID_STEER` | `4wd` | |
+
+The robot type is used by the linorobot2 installer and names the URDF file. Mecanum and 4WD need the [Four motors](#four-motors) notes.
 
 ### Hardware
 
 | Part | Choice |
 |---|---|
-| Controller | [Waveshare General Driver for Robots](https://www.waveshare.com/general-driver-for-robots.htm) (esp32) |
-| Lidar | LD19, on the board's 4-pin LD19 connector |
+| Robot computer (Serial) | rpi4/5 or mini PC |
+| Lidar | LD19 |
 | Battery | 12.6V 3S Li-ion |
-| Motors | 12V 150-200RPM brushed gear motor with hall encoder |
-| Chassis | DIY, or TP200 robot tank chassis (two gear motors with encoders) |
-| Robot type | `2wd` |
+| Motors | 12V 150-200RPM brushed gear motor with hall encoder (two for 2WD, four for mecanum / 4WD) |
+| Motor driver | TB6612 (15V 1.2A), in 2 PWM pin mode (`USE_BTS7960_MOTOR_DRIVER`). Built into the Waveshare board |
+| IMU | MPU6050 (GY521), or another supported IMU. Built into the Waveshare board |
+| Magnetometer | optional, e.g. QMC5883L. Built into the Waveshare board |
 
-The board integrates: esp32, TB6612 motor driver, QMI8658 IMU, AK09918 magnetometer, INA219 voltage/current sensor, step-down regulator, serial bus servo controller and the LD19 connector. No external IMU, pull-ups or motor driver are needed.
+For the ESP32 dev board and Pico: power motors from the battery, and drivers and encoders from a separate 3.3V step-down or LDO. Power the IMU from the MCU's 5V output, because the motors are noisy and the IMU is sensitive to power noise. Add 2K pull-ups on SDA and SCL to 3.3V, 220-470uF low-ESR capacitors on power lines, and a level shifter for any 5V encoder outputs. On a serial build, power the MCU from the robot computer's USB. See "Wiring rules" and "Build rules" in [Common reference](#common).
 
-Docs: [Wiki](https://www.waveshare.com/wiki/General_Driver_for_Robots), [Schematic](https://files.waveshare.com/upload/3/37/General_Driver_for_Robots.pdf).
+#### Waveshare General Driver for Robots
 
-#### Wiring and pins
+[Waveshare General Driver for Robots](https://www.waveshare.com/general-driver-for-robots.htm) ([Wiki](https://www.waveshare.com/wiki/General_Driver_for_Robots), [Schematic](https://files.waveshare.com/upload/3/37/General_Driver_for_Robots.pdf)). The board integrates: esp32, TB6612 motor driver, QMI8658 IMU, AK09918 magnetometer, INA219 voltage/current sensor, step-down regulator, serial bus servo controller and an LD19 connector. No external IMU, pull-ups or motor driver are needed. It has two motor channels, so it is 2WD only.
 
 - Motors: header H3 = motor1, H4 = motor2. Pins 25 21 17 26 22 23, 12V and GND, TB6612 (PWM, INA, INB). The board's 6-pin header order differs from the motors, so check the pinout before wiring.
 - Encoders: pins 34 35 16 27, powered at 5V and GND.
 - I2C: SCL 33, SDA 32, 3.3V and GND.
 - Battery: INA219.
-- Lidar: pin 4. **Add a jumper wire from LIDAR to IO4 on the middle header.**
+- Lidar (Wi-Fi): plug the LD19 into the board's 4-pin LD19 connector. **Add a jumper wire from LIDAR to IO4 on the middle header.**
+- Lidar (Serial): the `gendrv` env doesn't forward lidar data, so connect the LD19 to the robot computer by USB.
 
-### Instructions
+#### ESP32 dev board
 
-#### 1. Install tools and firmware
+esp32, esp32-s2 or esp32-s3. 30 and 38 pin modules are common. An external antenna connector helps wifi range, and helps if the board is inside a metal chassis.
 
-Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_examples_platformio/wiki#install-the-software-tools) and try the publisher example. Then:
+Pin assignment (esp32):
 
-    git clone https://github.com/linorobot/linorobot2_hardware.git
-    cd linorobot2_hardware/firmware
-    pio run -e gendrv_wifi
-
-Firmware can be developed on the PC. After the first USB upload, later updates can go over the air (ArduinoOTA) and debug output goes to a remote syslog server.
-
-#### 2. Configure wifi
-
-Use the `gendrv_wifi` example (`config/custom/gendrv_wifi_config.h`). Set your wifi keys and the PC's IP. The defines match those in `esp32_wifi_config.h`:
-
-    #define AGENT_IP { 192, 168, 1, 100 }
-    #define WIFI_AP_LIST {{"WIFI_SSID", "WIFI_PASSWORD"}, {NULL}}
-    #define SYSLOG_SERVER { 192, 168, 1, 100 }
-    #define LIDAR_SERVER { 192, 168, 1, 100 }
-
-The IP is your PC's (the micro-ROS agent host).
-
-#### 3. Test the agent connection
-
-Upload over USB, then run the agent on the PC:
-
-    cd linorobot2_hardware/firmware
-    pio run -e gendrv_wifi -t upload
-    ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888
-
-The board joins wifi and the agent shows a session with the board's IP. Upload, `pio device monitor` and a serial agent cannot share the USB port, so run one at a time. Stop the agent with ctrl-C afterwards.
-
-In another terminal:
-
-    ros2 node list
-    ros2 node info /<node_name>
-    ros2 topic list -t
-    ros2 topic hz /imu/data
-
-Expect `/cmd_vel` (subscriber) and `/battery`, `/imu/data`, `/odom/unfiltered` (publishers). `/imu/data` should run close to 50Hz.
-
-#### 4. Check the IMU
-
-The IMU and magnetometer are already configured in `gendrv` and `gendrv_wifi`, so no macro needs uncommenting. With the robot level, `/imu/data` linear_acceleration should be close to 0, 0, 9.8 and angular_velocity zero. Move the robot and confirm the values change.
-
-To use the magnetometer, see "Enable the magnetometer" in [Common reference](#common).
-
-#### 5. Build the robot
-
-Follow "Build rules" in [Common reference](#common). Robot type is `2wd`. Keep the robot compact (<30cm) and light (<3kg) for a first build.
-
-#### 6. Test motors and sensors
-
-Raise the wheels. Run `test_motors`, `test_sensors` and `test_acc` from [Common reference](#common) with `-e gendrv_wifi`. Adjust `COUNTS_PER_REV` to the tachometer reading.
-
-#### 7. Install linorobot2 on the PC
-
-All ROS 2 packages go on the PC. Answer `y` to the prompts:
-
-    cd /tmp
-    wget https://github.com/linorobot/linorobot2/raw/jazzy/install.bash
-    bash install.bash 2wd ld19
-    source ~/.bashrc
-
-#### 8. Set the URDF
-
-Edit `linorobot2_ws/src/linorobot2/linorobot2_description/urdf/2wd_properties.urdf.xacro`. Change only `base_length` and `base_width` to your robot's size.
-
-#### 9. Bring up
-
-    ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=udp4 micro_ros_port:=8888 lidar_transport:=udp_server lidar_server_port:=8889
-
-Or keep the agent running in another terminal and skip launching it:
-
-    ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=none lidar_transport:=udp_server lidar_server_port:=8889
-
-Then check topics and rates as in [Common reference](#common) ("Expected rates and checks").
-
-#### 10. Drive, map, navigate
-
-Keyboard, gamepad, SLAM, navigation, velocity smoother (2WD: Y = 0) and calibration are in [Common reference](#common).
-
-### Reference photo
-
-![Waveshare board](https://github.com/hippo5329/linorobot2_hardware/assets/3335/a252421c-b887-47af-be03-8efd393c1a57)
-
-Sample build: tank robot on Waveshare General Driver esp32 wifi, TP200 chassis and ld19 lidar. [Video](https://www.youtube.com/watch?v=wmI4SzyXW6o).
-
-
----
-
-<a id="route-2"></a>
-
-## Route 2: no onboard computer, esp32 wifi, mecanum / 4WD
-
-[Back to top](#top)
-
-ESP32 dev board talks to a PC over wifi (micro-ROS UDP). LD19 lidar data is forwarded over UDP. Nav2, SLAM and RVIZ2 run on the PC. Shared material is in [Common reference](#common).
-
-Limits of this route:
-
-- Only LD19 / LD06 / STL27L lidars work. Any other lidar needs a computer on the robot.
-- Weak or lossy wifi makes the robot unstable. Lower the control loop rate if so.
-- Every example configuration in the source is 2WD. Four-motor support means editing the configuration yourself (see step 2).
-- The Waveshare board only has two motor channels, so it does not suit this route.
-
-### Hardware
-
-| Part | Choice |
-|---|---|
-| Controller | esp32 dev board (esp32, esp32-s2 or esp32-s3; 30 or 38 pin modules are common). An external antenna connector helps range and helps if the board is inside a metal chassis |
-| Lidar | LD19 |
-| Battery | 12.6V 3S Li-ion |
-| Motors | 12V 150-200RPM brushed gear motor with hall encoder (x4) |
-| Chassis | MC200 Mecanum chassis (four gear motors with encoders and Mecanum wheels) |
-| Motor driver | TB6612 (15V 1.2A), in 2 PWM pin (BTS7960-style) mode |
-| IMU | MPU6050 |
-| Magnetometer | QMC5883L, optional |
-| Robot type | `mecanum` (or `4wd`) |
-
-Note: a TB6612 drives two motors, so four motors need two of them. This is not stated in the source.
-
-Also required: 2K pull-ups on SDA and SCL to 3.3V, a 3.3V step-down or LDO for drivers and encoders, 220-470uF low-ESR capacitors on power lines, and a level shifter for any 5V encoder outputs. See "Wiring rules" and "Build rules" in [Common reference](#common).
-
-#### Pin assignment (esp32)
-
-- Motors: 19 18 16 17 13 12 4 23, 12V and GND, 2 PWM pins (INA, INB) per motor
-- Encoders: 35 34 39 36 32 27 26 25, 3.3V and GND
+- Motors: 19 18 16 17 (motors 1 and 2), 13 12 4 23 (motors 3 and 4), 12V and GND, 2 PWM pins (INA, INB) per motor
+- Encoders: 35 34 39 36 (motors 1 and 2), 32 27 26 25 (motors 3 and 4), 3.3V and GND
 - I2C: SCL 22, SDA 21, 3.3V and GND, 2.2K pull-ups to 3.3V
 - Battery ADC: 33, divider 12V-33k-10k-GND (DAC 25 is used only during ADC calibration)
 - UART0: TXD 1, RXD 3
@@ -566,11 +507,7 @@ Also required: 2K pull-ups on SDA and SCL to 3.3V, a 3.3V step-down or LDO for d
 - Lidar: 14
 - Free: 5, 15
 
-Wheel numbering: WHEEL1 WHEEL2 at the front, WHEEL3 WHEEL4 at the back.
-
-For a four-motor robot, keep motors 3 and 4 and encoders 3 and 4 on their default pins above. Do **not** set `MOTOR3_*` / `MOTOR4_*` to -1. That is the 2WD setting.
-
-##### esp32-s2 / esp32-s3 alternative
+esp32-s2 / esp32-s3:
 
 - Motors: 10 11 12 13 14 15 16 17
 - Encoders: 4 5 6 7 39 40 41 42
@@ -582,167 +519,18 @@ For a four-motor robot, keep motors 3 and 4 and encoders 3 and 4 on their defaul
 
 Boards with two USB connectors: on the s2 use the one marked COM/UART, on the s3 use the one marked USB.
 
-### Instructions
+#### Pico / Pico2
 
-#### 1. Install tools and firmware
+The IMU is powered from VSYS (5V).
 
-Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_examples_platformio/wiki#install-the-software-tools) and try the publisher example. Then:
-
-    git clone https://github.com/linorobot/linorobot2_hardware.git
-    cd linorobot2_hardware/firmware
-    pio run -e esp32_wifi
-
-Use `esp32s3_wifi` for an s3. Firmware can be developed on the PC. After the first USB upload, updates can go over the air (ArduinoOTA), with debug output to a remote syslog server.
-
-#### 2. Create your configuration
-
-Copy the wifi example and make it a custom configuration (see "Custom configuration file" in [Common reference](#common)):
-
-    cd linorobot2_hardware
-    cp config/custom/esp32_wifi_config.h config/custom/myrobot_config.h
-
-Set the wifi keys and the PC's IP:
-
-    #define AGENT_IP { 192, 168, 1, 100 }
-    #define WIFI_AP_LIST {{"WIFI_SSID", "WIFI_PASSWORD"}, {NULL}}
-    #define SYSLOG_SERVER { 192, 168, 1, 100 }
-    #define LIDAR_SERVER { 192, 168, 1, 100 }
-
-Then edit for a four-motor drive: base type (`LINO_BASE`), motor driver (`USE_BTS7960_MOTOR_DRIVER`), all four motors and encoders, `COUNTS_PER_REV1..4`, wheel size and base dimensions. The source does not give the base type values, so read `config/config.h` and the other example configs.
-
-#### 3. Test the agent connection (before wiring the robot)
-
-A bare esp32 module is enough. **Keep the IMU setting commented out.**
-
-    cd linorobot2_hardware/firmware
-    pio run -e esp32_wifi -t upload
-    ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888
-
-The agent shows a session with the board's IP. Upload, `pio device monitor` and a serial agent share the USB port, so run one at a time. Stop the agent with ctrl-C afterwards.
-
-Check topics on the PC:
-
-    ros2 node list
-    ros2 topic list -t
-    ros2 topic hz /imu/data
-
-Expect `/cmd_vel` (subscriber) and `/battery`, `/imu/data`, `/odom/unfiltered` (publishers). With no IMU connected the readings are zero. Rate should be close to 50Hz.
-
-#### 4. Connect the IMU and run test_sensors
-
-Uncomment `#define USE_MPU6050_IMU` in your configuration. Connect the MPU6050 (GY521): VCC, GND, SCL to pin 22, SDA to pin 21. Add a 2K pull-up from SCL to 3V3 and from SDA to 3V3. Connect VCC to 5V if the module has an LDO, 3.3V if not.
-
-    cd linorobot2_hardware/test_sensors
-    pio run -e myrobot -t upload
-    pio device monitor -e myrobot
-
-Output is in x y z order:
-
-    ACC -0.25 -0.32  9.01 GYR  0.00  0.00  0.00 MAG  0.00  0.00  0.00
-     BAT  0.10V RANGE  0.00m
-
-Check ACC directions: X front, Y left, Z up. Standing normally, Z is about 9-10 and X, Y are small. Tilt front up 90 degrees: X largest positive. Tilt left side up 90 degrees: Y largest positive. The firmware, test_motors and test_sensors run i2cdetect on reset. An MPU6050 shows at 0x68. Press RESET to see it again. No device listed means the IMU is not detected, so check pins and wiring.
-
-#### 5. Check the agent again
-
-    cd linorobot2_hardware/firmware
-    pio run -e myrobot -t upload
-    ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888
-
-`/imu/data` linear_acceleration should be near 0, 0, 9.8, and angular_velocity zero. Move the IMU and confirm it changes.
-
-#### 6. Build the robot
-
-Follow "Build rules" in [Common reference](#common). Keep a first robot under 30cm and 3kg. The MC200 is the source's reference chassis for mecanum. Mount the magnetometer (QMC5883L) away from motors, lidar and battery.
-
-#### 7. Test motors and sensors
-
-Raise the wheels. Run `test_motors`, `test_sensors` and `test_acc` from [Common reference](#common) with `-e myrobot`. Check all four motor directions, encoder speed, and adjust `COUNTS_PER_REV1..4`.
-
-#### 8. Install linorobot2 on the PC
-
-All ROS 2 packages go on the PC. Answer `y` to the prompts:
-
-    cd /tmp
-    wget https://github.com/linorobot/linorobot2/raw/jazzy/install.bash
-    bash install.bash mecanum ld19
-    source ~/.bashrc
-
-Use `4wd` instead of `mecanum` for a skid-steer robot.
-
-#### 9. Set the URDF
-
-Edit the xacro for your robot type in `linorobot2_ws/src/linorobot2/linorobot2_description/urdf/`. The source shows `2wd_properties.urdf.xacro`. The mecanum and 4wd files presumably follow the same naming, so confirm in the folder. Change only `base_length` and `base_width`.
-
-#### 10. Bring up
-
-    ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=udp4 micro_ros_port:=8888 lidar_transport:=udp_server lidar_server_port:=8889
-
-Or keep the agent running separately and skip launching it:
-
-    ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=none lidar_transport:=udp_server lidar_server_port:=8889
-
-Check topics and rates as in [Common reference](#common). `/joint_states` lists four wheel joints on this robot.
-
-#### 11. Drive, map, navigate
-
-Keyboard (shift keys strafe), gamepad, SLAM and navigation are in [Common reference](#common).
-
-**Mecanum only:** set the velocity smoother Y limits equal to X, or the robot moves like a 2WD:
-
-    max_velocity: [0.5, 0.5, 2.5]
-    min_velocity: [-0.5, -0.5, -2.5]
-    max_accel: [2.5, 2.5, 3.2]
-    max_decel: [-2.5, -2.5, -3.2]
-
-For 4WD (skid steer), keep Y = 0.
-
-The magnetometer is optional. To use it, see "Enable the magnetometer" and calibration in [Common reference](#common).
-
-
----
-
-<a id="route-3"></a>
-
-## Route 3: onboard computer, Pico or ESP32, 2WD
-
-[Back to top](#top)
-
-A Pico or Pico2 or ESP32 connects by USB to a robot computer (rpi4/5, mini PC) running ROS 2. Transport is micro-ROS serial on `/dev/ttyACM0` for Pico, `/dev/ttyUSB0` for ESP32. Shared material is in [Common reference](#common).
-
-Pico has a small advantage over ESP32: it uses `/dev/ttyACM0`. This works better than the USB serial bridge on esp32 (`/dev/ttyUSB0`), which can clash with the lidar's `/dev/ttyUSBx`.
-
-Notes:
-
-- rpi 3B and 3B+ (1GB) are too slow and too small to build and run linorobot2.
-
-### Hardware
-
-| Part | Choice |
-|---|---|
-| Robot computer | rpi4/5 or mini PC |
-| Controller | Pico or Pico2 or ESP32, USB to the robot computer |
-| Lidar | LD19 (appears as `/dev/ttyUSB0`) |
-| Battery | 12.6V 3S Li-ion |
-| Motors | 12V 150-200RPM brushed gear motor with hall encoder |
-| Motor driver | TB6612 (15V 1.2A) for 3S, in 2 PWM pin mode |
-| Chassis | DIY, or TP200 robot tank chassis (two gear motors with encoders) |
-| IMU | MPU6050 (GY521), or another supported IMU |
-| Magnetometer | optional |
-| Robot type | `2wd` |
-
-Power the MCU from USB. Power the IMU from the MCU's 5V output (VSYS), because the motors are noisy and the IMU is sensitive to power noise. Power motors from the battery, and drivers and encoders from a separate 3.3V step-down or LDO.
-
-#### Pin assignment (pico / pico2)
-
-- Motors: 12 13 14 15 (motors 1 and 2), 12V and GND, 2 PWM pins (INA, INB) per motor. Pins 16 17 18 19 are for motors 3 and 4 and are unused on 2WD.
-- Encoders: 6 7 10 11 (motors 1 and 2), 3.3V and GND. Encoder pin pairs must be consecutive. Pins 20 21 2 3 are for encoders 3 and 4 and are unused on 2WD.
+- Motors: 12 13 14 15 (motors 1 and 2), 16 17 18 19 (motors 3 and 4), 12V and GND, 2 PWM pins (INA, INB) per motor
+- Encoders: 6 7 10 11 (motors 1 and 2), 20 21 2 3 (motors 3 and 4), 3.3V and GND. Encoder pin pairs must be consecutive.
 - I2C0: SCL 5, SDA 4 (default), 3.3V and GND, 2.2K pull-ups to 3.3V
 - Battery ADC: 28, divider 12V-33k-10k-GND
 - LED: 25
 - Free: 22 26 27, UART0 (TXD 0, RXD 1), UART1 (TXD 8, RXD 9)
 
-`pico_config.h` is already a 2WD example, so the unused motor pins are ready to leave alone. If you want the spare pins as GPIO, set the unused motor and encoder entries to -1:
+On a 2WD robot, motor 3 and 4 pins are unused and can be left alone. To use them as GPIO, set the motor 3 and 4 entries to -1:
 
     #define MOTOR3_ENCODER_A -1
     #define MOTOR3_ENCODER_B -1
@@ -758,44 +546,94 @@ Power the MCU from USB. Power the IMU from the MCU's 5V output (VSYS), because t
       #define MOTOR4_IN_B -1
     #endif
 
-### Instructions
+#### Four motors
 
-#### 1. Install tools and firmware
+Mecanum and 4WD, on the ESP32 dev board or Pico.
 
-Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_examples_platformio/wiki#install-the-software-tools) and try the publisher example. Then:
+- Wheel numbering: WHEEL1 WHEEL2 at the front, WHEEL3 WHEEL4 at the back.
+- A TB6612 drives two motors, so four motors need two of them.
+- Keep motors 3 and 4 and encoders 3 and 4 on the default pins listed for your board. Do **not** set `MOTOR3_*` / `MOTOR4_*` to -1. That is the 2WD setting.
+
+### Procedure
+
+#### 1. Install tools and create your configuration
+
+Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_examples_platformio/wiki#install-the-software-tools) and try the publisher example. Then clone the firmware and copy the example configuration for your board (see [Board](#board)):
 
     git clone https://github.com/linorobot/linorobot2_hardware.git
-    cd linorobot2_hardware/firmware
-    pio run -e pico
+    cd linorobot2_hardware
+    cp config/custom/<board>_config.h config/custom/myrobot_config.h
 
-Use `-e pico2` for a Pico2 throughout, or esp32 for an ESP32.
+For example `pico_config.h` for a Pico or Pico2, `esp32_config.h` for an esp32 dev board, `gendrv_config.h` for the Waveshare board.
+
+Finish the custom configuration as in "Custom configuration file" in [Common reference](#common): add the `config/config.h` entry, then add an `[env:myrobot]` block to `firmware/platformio.ini`. Make the block by copying the env block for your board and connection from the [Board](#board) table. Rename it, and change `-D USE_<BOARD>_CONFIG` (e.g. `-D USE_PICO_CONFIG`) to `-D USE_MYROBOT_CONFIG`. Keep the other build flags, such as `-D PICO`, `-D PICO2` or the Wi-Fi flags. Don't change anything else yet.
+
+**Wi-Fi:** copy the wifi settings template:
+
+    cp config/custom/wifi_config.h.template config/custom/wifi_config.h
+
+Set your wifi keys and the PC's IP (the micro-ROS agent host). `SYSLOG_SERVER` and `LIDAR_SERVER` are normally the same PC. Git ignores `wifi_config.h`, so your credentials are not committed.
+
+    #define WIFI_AP_LIST {{"WIFI_SSID", "WIFI_PASSWORD"}, {NULL, NULL}}
+    #define AGENT_IP { 192, 168, 1, 100 }
+    #define SYSLOG_SERVER { 192, 168, 1, 100 }
+    #define LIDAR_SERVER { 192, 168, 1, 100 }
+
+**Serial, ESP32:** set `upload_port` and `monitor_port` in `[env:myrobot]` as in [Micro-ROS serial port](#micro-ros-serial-port).
+
+Build:
+
+    cd firmware
+    pio run -e myrobot
+
+Every command below uses `-e myrobot`.
 
 #### 2. Test the agent connection (before wiring the robot)
 
-A bare Pico is enough. **Keep the IMU setting commented out.** Upload, `pio device monitor` and the agent share the serial port, so run one at a time.
+A bare board is enough. **Keep the IMU setting commented out.** Upload, `pio device monitor` and a serial agent share the USB port, so run one at a time.
 
     cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyACM0
+    pio run -e myrobot -t upload
+
+Then start the agent:
+
+- **Wi-Fi** (on the PC). The board joins wifi and the agent shows a session with the board's IP:
+
+      ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888
+
+- **Serial, Pico:**
+
+      ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyACM0
+
+- **Serial, ESP32** (see [Micro-ROS serial port](#micro-ros-serial-port)):
+
+      ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/serial/by-path/<esp32> --baudrate 921600
 
 Stop the agent with ctrl-C afterwards. In another terminal:
 
     ros2 node list
-    ros2 node info /pico
+    ros2 node info /<node_name>
     ros2 topic list -t
     ros2 topic hz /imu/data
 
-Expect node `/pico` with subscriber `/cmd_vel` and publishers `/battery`, `/imu/data`, `/odom/unfiltered`. With no IMU connected the readings are zero. Rate should be close to 50Hz.
+The node name is `NODE_NAME` in your configuration (`gendrv`, `esp32`, `pico` or `pico2` unless you changed it). Expect that node with subscriber `/cmd_vel` and publishers `/battery`, `/imu/data`, `/odom/unfiltered`. With no IMU enabled the readings are zero. Rate should be close to 50Hz.
 
-#### 3. Connect the IMU and run test_sensors
+#### 3. Enable the IMU and run test_sensors
 
-Uncomment your IMU in `config/custom/pico_config.h`, e.g. `#define USE_MPU6050_IMU`.
+Uncomment your IMU in `config/custom/myrobot_config.h`:
 
-Wire the MPU6050 (GY521): VCC, GND, SCL, SDA to VSYS (5V), GND, pin 5, pin 4. Add a 2K resistor between SCL and 3V3, and another between SDA and 3V3.
+- **Waveshare:** `#define USE_QMI8658_IMU`. The IMU is on the board, so there is no wiring.
+- **ESP32 dev board, Pico:** e.g. `#define USE_MPU6050_IMU`. Wire the MPU6050 (GY521) VCC, GND, SCL, SDA to:
+  - Pico: VSYS (5V), GND, pin 5, pin 4
+  - esp32: 5V, GND, pin 22, pin 21 (s2/s3: pin 9, pin 8)
+
+  Add a 2K resistor between SCL and 3V3, and another between SDA and 3V3. Connect VCC to 5V if the module has an LDO, 3.3V if not.
+
+Then:
 
     cd linorobot2_hardware/test_sensors
-    pio run -e pico -t upload
-    pio device monitor -e pico
+    pio run -e myrobot -t upload
+    pio device monitor -e myrobot
 
 Output is in x y z order:
 
@@ -804,218 +642,89 @@ Output is in x y z order:
 
 Check ACC directions: X front, Y left, Z up. Standing normally, Z is about 9-10 and X, Y are small. Tilt front up 90 degrees: X largest positive. Tilt left side up 90 degrees: Y largest positive. Shake and rotate the robot to confirm values change.
 
-i2cdetect runs on reset and prints to serial. An MPU6050 shows at 0x68. Press RESET to see it again. No device listed means the IMU is not detected, so check the I2C pins and wiring.
+i2cdetect runs on reset and prints to serial. An MPU6050 shows at 0x68. Press RESET to see it again. No device listed means the IMU is not detected, so check the I2C pins and wiring. Run test_sensors again after adding a magnetometer.
 
 #### 4. Check the agent again
 
     cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyACM0
+    pio run -e myrobot -t upload
 
-`/imu/data` linear_acceleration should be near 0, 0, 9.8, and angular_velocity zero. Move the IMU and confirm it changes.
+Start the agent as in step 2. `/imu/data` linear_acceleration should be near 0, 0, 9.8, and angular_velocity zero. Move the IMU and confirm it changes.
 
 #### 5. Customise the configuration
 
-Create your own configuration (see "Custom configuration file" in [Common reference](#common)), copying `pico_config.h`. Then set robot size, wheels, motors, driver and `COUNTS_PER_REV1..2`. Commit with git.
+Edit `config/custom/myrobot_config.h`:
 
-#### 6. Build the robot
-
-Follow "Build rules" in [Common reference](#common). Keep a first robot under 30cm and 3kg.
-
-#### 7. Test motors and sensors
-
-Raise the wheels. Run `test_motors`, `test_sensors` and `test_acc` from [Common reference](#common) with your env (`-e pico` or your custom env).
-
-#### 8. Install linorobot2 on the robot computer
-
-Answer `y` to the prompts. This creates `~/linorobot2_ws` and installs the lidar driver:
-
-    cd /tmp
-    wget https://github.com/linorobot/linorobot2/raw/jazzy/install.bash
-    bash install.bash 2wd ld19
-    source ~/.bashrc
-
-Other lidars: `a1`, `a2m12`, `ydlidar`. See [linorobot2](https://github.com/linorobot/linorobot2). Only the serial micro-ROS agent and the serial lidar driver must be on the robot computer. The other packages can be on a remote computer.
-
-#### 9. Set the URDF
-
-Edit `linorobot2_ws/src/linorobot2/linorobot2_description/urdf/2wd_properties.urdf.xacro`. Change only `base_length` and `base_width`.
-
-#### 10. Bring up
-
-Upload the firmware, then launch (Pico on `ttyACM0`, lidar on `ttyUSB0`):
-
-    cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 launch linorobot2_bringup bringup.launch.py
-
-Expected nodes: `/ekf_filter_node`, `/joint_state_publisher`, `/ld19`, `/pico`, `/robot_state_publisher`. Check topics and rates as in [Common reference](#common).
-
-#### 11. Drive, map, navigate
-
-Keyboard, gamepad, SLAM, navigation, velocity smoother (2WD: Y = 0) and calibration are in [Common reference](#common).
-
-Sample: [Mecanum on rpi5 and pico with ROS 2 obstacle avoidance](https://www.youtube.com/watch?v=m9L75anmx8Q) (Route 4 build).
-
-
----
-
-<a id="route-4"></a>
-
-## Route 4: onboard computer, Pico, mecanum / 4WD
-
-[Back to top](#top)
-
-A Pico or Pico2 connects by USB to a robot computer (rpi4/5, mini PC) running ROS 2. Transport is micro-ROS serial on `/dev/ttyACM0`. Shared material is in [Common reference](#common).
-
-Notes:
-
-- rpi 3B and 3B+ (1GB) are too slow and too small to build and run linorobot2.
-- `pico_config.h` is a 2WD example. Four-motor support means editing the configuration yourself (step 5).
-
-### Hardware
-
-| Part | Choice |
-|---|---|
-| Robot computer | rpi4/5 or mini PC |
-| Controller | Pico or Pico2, USB to the robot computer |
-| Lidar | LD19 (appears as `/dev/ttyUSB0`) |
-| Battery | 12.6V 3S Li-ion |
-| Motors | 12V 150-200RPM brushed gear motor with hall encoder (x4) |
-| Chassis | MC200 Mecanum chassis (four gear motors with encoders and Mecanum wheels) |
-| Motor driver | TB6612 (15V 1.2A), in 2 PWM pin mode |
-| IMU | MPU6050 |
-| Magnetometer | QMC5883L, optional |
-| Robot type | `mecanum` (or `4wd`) |
-
-Note: a TB6612 drives two motors, so four motors need two of them. This is not stated in the source.
-
-Power the Pico from USB. Power the IMU from the Pico's 5V output (VSYS), because the motors are noisy and the IMU is sensitive to power noise. Power motors from the battery. Power drivers and encoders from a separate 3.3V step-down or LDO. Add 2K I2C pull-ups and 220-470uF low-ESR capacitors on power lines. Mount the magnetometer away from motors, lidar and battery.
-
-#### Pin assignment (pico / pico2)
-
-- Motors: 12 13 14 15 16 17 18 19, 12V and GND, 2 PWM pins (INA, INB) per motor
-- Encoders: 6 7 10 11 20 21 2 3, 3.3V and GND. Encoder pin pairs must be consecutive.
-- I2C0: SCL 5, SDA 4 (default), 3.3V and GND, 2.2K pull-ups to 3.3V
-- Battery ADC: 28, divider 12V-33k-10k-GND
-- LED: 25
-- Free: 22 26 27, UART0 (TXD 0, RXD 1), UART1 (TXD 8, RXD 9)
-
-Wheel numbering: WHEEL1 WHEEL2 at the front, WHEEL3 WHEEL4 at the back. Motors 3 and 4 use pins 16-19 and encoders 3 and 4 use pins 20, 21, 2, 3. If your copy of the configuration has these set to -1 (the 2WD setting), restore the pins above.
-
-### Instructions
-
-#### 1. Install tools and firmware
-
-Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_examples_platformio/wiki#install-the-software-tools) and try the publisher example. Then:
-
-    git clone https://github.com/linorobot/linorobot2_hardware.git
-    cd linorobot2_hardware/firmware
-    pio run -e pico
-
-Use `-e pico2` for a Pico2 throughout.
-
-#### 2. Test the agent connection (before wiring the robot)
-
-A bare Pico is enough. **Keep the IMU setting commented out.** Upload, `pio device monitor` and the agent share the serial port, so run one at a time.
-
-    cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyACM0
-
-Stop the agent with ctrl-C afterwards. In another terminal:
-
-    ros2 node list
-    ros2 node info /pico
-    ros2 topic list -t
-    ros2 topic hz /imu/data
-
-Expect node `/pico` with subscriber `/cmd_vel` and publishers `/battery`, `/imu/data`, `/odom/unfiltered`. With no IMU the readings are zero. Rate should be close to 50Hz.
-
-#### 3. Connect the IMU and run test_sensors
-
-Uncomment `#define USE_MPU6050_IMU` in `config/custom/pico_config.h`.
-
-Wire the MPU6050 (GY521): VCC, GND, SCL, SDA to VSYS (5V), GND, pin 5, pin 4. Add a 2K resistor between SCL and 3V3, and another between SDA and 3V3.
-
-    cd linorobot2_hardware/test_sensors
-    pio run -e pico -t upload
-    pio device monitor -e pico
-
-Output is in x y z order:
-
-    ACC -0.25 -0.32  9.01 GYR  0.00  0.00  0.00 MAG  0.00  0.00  0.00
-     BAT  0.10V RANGE  0.00m
-
-Check ACC directions: X front, Y left, Z up. Standing normally, Z is about 9-10 and X, Y are small. Tilt front up 90 degrees: X largest positive. Tilt left side up 90 degrees: Y largest positive. Shake and rotate the robot to confirm values change.
-
-i2cdetect runs on reset and prints to serial. An MPU6050 shows at 0x68. Press RESET to see it again. No device listed means the IMU is not detected, so check the I2C pins and wiring. Run test_sensors again after adding the magnetometer.
-
-#### 4. Check the agent again
-
-    cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/ttyACM0
-
-`/imu/data` linear_acceleration should be near 0, 0, 9.8, and angular_velocity zero. Move the IMU and confirm it changes.
-
-#### 5. Customise the configuration for four motors
-
-Create your own configuration (see "Custom configuration file" in [Common reference](#common)), copying `pico_config.h`. Then set:
-
-- base type (`LINO_BASE`) for mecanum or 4WD. The source does not give the values, so read `config/config.h` and the other example configs.
-- all four motors and encoders, with `COUNTS_PER_REV1..4`
-- motor driver (`USE_BTS7960_MOTOR_DRIVER`)
-- wheel size and base dimensions
+- `LINO_BASE` for your drive (see [Drive](#drive))
+- robot size, wheels, motors and driver
+- **2WD:** `COUNTS_PER_REV1..2`
+- **Mecanum/4WD:** all four motors and encoders, with `COUNTS_PER_REV1..4`. See [Four motors](#four-motors).
 
 Commit with git.
 
 #### 6. Build the robot
 
-Follow "Build rules" in [Common reference](#common). Keep a first robot under 30cm and 3kg. The MC200 is the source's reference chassis for mecanum.
+Follow "Build rules" in [Common reference](#common). Keep a first robot under 30cm and 3kg. Mount the magnetometer, if fitted, away from motors, lidar and battery.
 
 #### 7. Test motors and sensors
 
-Raise the wheels. Run `test_motors`, `test_sensors` and `test_acc` from [Common reference](#common) with your env. Check all four motor directions and encoder speeds, and adjust `COUNTS_PER_REV1..4`.
+Raise the wheels. Run `test_motors`, `test_sensors` and `test_acc` from [Common reference](#common) with `-e myrobot`. Check every motor's direction and encoder speed, and adjust `COUNTS_PER_REV` to the tachometer reading.
 
-#### 8. Install linorobot2 on the robot computer
+#### 8. Install linorobot2
 
-Answer `y` to the prompts. This creates `~/linorobot2_ws` and installs the lidar driver:
+- **Wi-Fi:** install on the PC. All ROS 2 packages go on the PC.
+- **Serial:** install on the robot computer. Only the serial micro-ROS agent and the serial lidar driver must be on the robot computer. The other packages can be on a remote computer.
+
+Answer `y` to the prompts. This creates `~/linorobot2_ws` and installs the lidar driver. Use your robot type (`2wd`, `mecanum` or `4wd`):
 
     cd /tmp
     wget https://github.com/linorobot/linorobot2/raw/jazzy/install.bash
-    bash install.bash mecanum ld19
+    bash install.bash --base 2wd --laser ld19
     source ~/.bashrc
 
-Use `4wd` instead of `mecanum` for a skid-steer robot. Other lidars: `a1`, `a2m12`, `ydlidar`. See [linorobot2](https://github.com/linorobot/linorobot2). Only the serial micro-ROS agent and the serial lidar driver must be on the robot computer.
+Other lidars (Serial only): run `bash install.bash --help` for the list, and see [linorobot2](https://github.com/linorobot/linorobot2).
 
 #### 9. Set the URDF
 
-Edit the xacro for your robot type in `linorobot2_ws/src/linorobot2/linorobot2_description/urdf/`. The source shows `2wd_properties.urdf.xacro`. The mecanum and 4wd files presumably follow the same naming, so confirm in the folder. Change only `base_length` and `base_width`.
+Edit `linorobot2_ws/src/linorobot2/linorobot2_description/urdf/<robot_type>_properties.urdf.xacro` (`2wd`, `mecanum` or `4wd`). Change only `base_length` and `base_width` to your robot's size.
 
 #### 10. Bring up
 
-Upload the firmware, then launch (Pico on `ttyACM0`, lidar on `ttyUSB0`):
+Upload the firmware, then launch:
 
     cd linorobot2_hardware/firmware
-    pio run -e pico -t upload
-    ros2 launch linorobot2_bringup bringup.launch.py
+    pio run -e myrobot -t upload
 
-Expected nodes: `/ekf_filter_node`, `/joint_state_publisher`, `/ld19`, `/pico`, `/robot_state_publisher`. Check topics and rates as in [Common reference](#common). `/joint_states` lists four wheel joints on this robot.
+- **Wi-Fi:**
+
+      ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=udp4 micro_ros_port:=8888 lidar_transport:=udp_server lidar_server_port:=8889
+
+  Or keep the agent running in another terminal and skip launching it:
+
+      ros2 launch linorobot2_bringup bringup.launch.py micro_ros_transport:=none lidar_transport:=udp_server lidar_server_port:=8889
+
+- **Serial, Pico** (Pico on `ttyACM0`, lidar on `ttyUSB0`):
+
+      ros2 launch linorobot2_bringup bringup.launch.py
+
+- **Serial, ESP32** (see [Micro-ROS serial port](#micro-ros-serial-port)):
+
+      ros2 launch linorobot2_bringup bringup.launch.py base_serial_port:=/dev/serial/by-path/<esp32> lidar_serial_port:=/dev/serial/by-path/<lidar>
+
+Expected nodes: `/ekf_filter_node`, `/joint_state_publisher`, `/ld19`, `/<node_name>`, `/robot_state_publisher`. Check topics and rates as in "Expected rates and checks" in [Common reference](#common). **Mecanum/4WD:** `/joint_states` lists four wheel joints.
 
 #### 11. Drive, map, navigate
 
-Keyboard (shift keys strafe), gamepad, SLAM and navigation are in [Common reference](#common).
+Keyboard, gamepad, SLAM and navigation are in [Common reference](#common). **Mecanum:** the shift keys strafe.
 
-**Mecanum only:** set the velocity smoother Y limits equal to X, or the robot moves like a 2WD:
-
-    max_velocity: [0.5, 0.5, 2.5]
-    min_velocity: [-0.5, -0.5, -2.5]
-    max_accel: [2.5, 2.5, 3.2]
-    max_decel: [-2.5, -2.5, -3.2]
-
-For 4WD (skid steer), keep Y = 0. For a heavy robot, reduce accel and decel to 1.2.
+Set the velocity smoother limits for your drive, as in "Nav2 params and velocity smoother" in [Common reference](#common). **Mecanum:** set the Y limits equal to X, or the robot moves like a 2WD. **2WD/4WD:** keep Y = 0.
 
 The magnetometer is optional. To use it, see "Enable the magnetometer" and calibration in [Common reference](#common).
 
-Sample build: Mecanum robot with rpi5, pico, MC200 chassis and ld19 lidar. [Video](https://www.youtube.com/watch?v=m9L75anmx8Q).
+### Sample builds
+
+- Tank robot on Waveshare General Driver esp32 wifi, TP200 chassis and ld19 lidar. [Video](https://www.youtube.com/watch?v=wmI4SzyXW6o).
+
+  ![Waveshare board](https://github.com/hippo5329/linorobot2_hardware/assets/3335/a252421c-b887-47af-be03-8efd393c1a57)
+
+- Mecanum robot with rpi5, pico, MC200 chassis and ld19 lidar, with ROS 2 obstacle avoidance. [Video](https://www.youtube.com/watch?v=m9L75anmx8Q).
