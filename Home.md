@@ -18,8 +18,8 @@ On the computer running ROS 2 (robot computer or PC), the EKF fuses `/odom/unfil
 |---|---|---|---|---|
 | [Route 1](#route-1) | Remote PC (no SBC on robot) | Wi-Fi | ESP32 | 2WD |
 | [Route 2](#route-2) | Remote PC (no SBC on robot) | Wi-Fi | ESP32 | Mecanum / 4WD |
-| [Route 3](#route-3) | On-robot RPi 4/5 or other SBC | Serial | Pico | 2WD |
-| [Route 4](#route-4) | On-robot RPi 4/5 or other SBC | Serial | Pico | Mecanum / 4WD |
+| [Route 3](#route-3) | On-robot RPi 4/5 or other SBC | Serial | Pico or ESP32 | 2WD |
+| [Route 4](#route-4) | On-robot RPi 4/5 or other SBC | Serial | Pico or ESP32 | Mecanum / 4WD |
 
 <a id="common"></a>
 
@@ -704,25 +704,24 @@ The magnetometer is optional. To use it, see "Enable the magnetometer" and calib
 
 <a id="route-3"></a>
 
-## Route 3: onboard computer, Pico, 2WD
+## Route 3: onboard computer, Pico or ESP32, 2WD
 
 [Back to top](#top)
 
-A Pico or Pico2 connects by USB to a robot computer (rpi4/5, mini PC) running ROS 2. Transport is micro-ROS serial on `/dev/ttyACM0`. Shared material is in [Common reference](#common).
+A Pico or Pico2 or ESP32 connects by USB to a robot computer (rpi4/5, mini PC) running ROS 2. Transport is micro-ROS serial on `/dev/ttyACM0` for Pico, `/dev/ttyUSB0` for ESP32. Shared material is in [Common reference](#common).
 
-Why Pico here: it uses the same USB CDC interface as teensy (`/dev/ttyACM0`), so linorobot2 needs no code changes. This works better than the USB serial bridge on esp32 (`/dev/ttyUSB0`), which can also clash with the lidar's `/dev/ttyUSBx`.
+Pico has a small advantage over ESP32: it uses `/dev/ttyACM0`. This works better than the USB serial bridge on esp32 (`/dev/ttyUSB0`), which can clash with the lidar's `/dev/ttyUSBx`.
 
 Notes:
 
 - rpi 3B and 3B+ (1GB) are too slow and too small to build and run linorobot2.
-- The Waveshare board is esp32 based and is not used on this route. The Pico 2WD build is DIY.
 
 ### Hardware
 
 | Part | Choice |
 |---|---|
 | Robot computer | rpi4/5 or mini PC |
-| Controller | Pico or Pico2, USB to the robot computer |
+| Controller | Pico or Pico2 or ESP32, USB to the robot computer |
 | Lidar | LD19 (appears as `/dev/ttyUSB0`) |
 | Battery | 12.6V 3S Li-ion |
 | Motors | 12V 150-200RPM brushed gear motor with hall encoder |
@@ -732,7 +731,7 @@ Notes:
 | Magnetometer | optional |
 | Robot type | `2wd` |
 
-Power the Pico from USB. Power the IMU from the Pico's 5V output (VSYS), because the motors are noisy and the IMU is sensitive to power noise. Power motors from the battery, and drivers and encoders from a separate 3.3V step-down or LDO.
+Power the MCU from USB. Power the IMU from the MCU's 5V output (VSYS), because the motors are noisy and the IMU is sensitive to power noise. Power motors from the battery, and drivers and encoders from a separate 3.3V step-down or LDO.
 
 #### Pin assignment (pico / pico2)
 
@@ -759,8 +758,6 @@ Power the Pico from USB. Power the IMU from the Pico's 5V output (VSYS), because
       #define MOTOR4_IN_B -1
     #endif
 
-(The source shows this snippet in the esp32 section. It should apply the same way to the pico configuration.)
-
 ### Instructions
 
 #### 1. Install tools and firmware
@@ -771,7 +768,7 @@ Follow the [tool install guide](https://github.com/hippo5329/micro_ros_arduino_e
     cd linorobot2_hardware/firmware
     pio run -e pico
 
-Use `-e pico2` for a Pico2 throughout.
+Use `-e pico2` for a Pico2 throughout, or esp32 for an ESP32.
 
 #### 2. Test the agent connection (before wiring the robot)
 
